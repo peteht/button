@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 
 const HOLD_MS = 3000;
 const SEGMENTS = 36;
+const REVEAL_DELAY = 500; // hide countdown UI until pressed this long
+const FADE_MS = 300; // then fade it in over this long
 const STORAGE_KEY = 'button.timers.v1';
 
 const DAY = 86400000;
@@ -153,9 +155,22 @@ export default function App() {
   const holdMs = holdStart == null ? 0 : Math.max(0, now - holdStart);
 
   const holdRef = useRef(null);
+  const pressStartRef = useRef(0);
+  const uiOpacity = useRef(new Animated.Value(0)).current;
 
   const startHold = () => {
     clearInterval(holdRef.current);
+    pressStartRef.current = Date.now();
+    // Keep the countdown UI hidden, then fade it in after REVEAL_DELAY.
+    uiOpacity.stopAnimation();
+    uiOpacity.setValue(0);
+    Animated.timing(uiOpacity, {
+      toValue: 1,
+      duration: FADE_MS,
+      delay: REVEAL_DELAY,
+      useNativeDriver: true,
+    }).start();
+
     const start = Date.now();
     holdRef.current = setInterval(() => {
       const p = Math.min(1, (Date.now() - start) / HOLD_MS);
@@ -166,6 +181,8 @@ export default function App() {
 
   const endHold = () => {
     clearInterval(holdRef.current);
+    uiOpacity.stopAnimation();
+    uiOpacity.setValue(0);
     setHold(0);
   };
 
@@ -185,7 +202,12 @@ export default function App() {
       <View style={styles.buttonArea}>
         <Pressable
           hitSlop={8}
-          onPress={() => setTapStart(Date.now())} // reset & restart from now
+          onPress={() => {
+            // Once held past the reveal threshold, releasing is a no-op for
+            // the tap timer — same as letting the 3s long-press complete.
+            if (Date.now() - pressStartRef.current >= REVEAL_DELAY) return;
+            setTapStart(Date.now()); // reset & restart from now
+          }}
           onLongPress={() => setHoldStart(Date.now())}
           onPressIn={startHold}
           onPressOut={endHold}
@@ -201,7 +223,11 @@ export default function App() {
                     <View style={[styles.gloss, { opacity: pressed ? 0.3 : 0.55 }]} />
                     <View style={[styles.spec, { opacity: pressed ? 0.4 : 0.85 }]} />
                     <View style={styles.lowerShade} />
-                    {holding && <Text style={styles.holdNumber}>{secondsLeft}</Text>}
+                    {holding && (
+                      <Animated.Text style={[styles.holdNumber, { opacity: uiOpacity }]}>
+                        {secondsLeft}
+                      </Animated.Text>
+                    )}
                   </View>
                 </View>
               </View>
@@ -209,7 +235,14 @@ export default function App() {
           }}
         </Pressable>
 
-        {hold > 0 && <CountdownRing progress={hold} />}
+        {hold > 0 && (
+          <Animated.View
+            style={[styles.ring, { opacity: uiOpacity }]}
+            pointerEvents="none"
+          >
+            <CountdownRing progress={hold} />
+          </Animated.View>
+        )}
       </View>
 
       {/* Hold timer — set by a 3s long press */}
