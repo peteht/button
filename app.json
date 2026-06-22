@@ -13,6 +13,12 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "7de41a41-cbc1-4149-b81b-2db265d80a6f"
+      }
+    },
+    "owner": "peterugh"
   }
 }
