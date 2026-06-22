@@ -1,19 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 
 const HOLD_MS = 3000;
 const SEGMENTS = 36;
+const STORAGE_KEY = 'button.timers.v1';
 
 const DAY = 86400000;
-const PRESETS = [
-  { label: '5 minutes', ms: 5 * 60000 },
-  { label: '1.5 hours', ms: 1.5 * 3600000 },
-  { label: '24 hours', ms: 24 * 3600000 },
-  { label: '2 weeks', ms: 14 * DAY },
-  { label: '3 months', ms: 3 * 30.44 * DAY },
-  { label: '5 years', ms: 5 * 365.25 * DAY },
-];
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -63,13 +57,42 @@ function relativeFromMs(ms) {
   return `${plural(y, 'year')} ${plural(mo, 'month')} ${plural(d, 'day')} ago`;
 }
 
-// Ticking clock — re-renders every `intervalMs` so elapsed displays stay live.
-function useNow(intervalMs = 100) {
+// Lightweight ticking clock. Only runs while `active` AND the app is
+// foregrounded; otherwise no timers fire, so it costs nothing at rest.
+function useNow(active, intervalMs = 1000) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
+    if (!active) return;
+
+    let id = null;
+    const start = () => {
+      if (!id) id = setInterval(() => setNow(Date.now()), intervalMs);
+    };
+    const stop = () => {
+      if (id) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+
+    setNow(Date.now()); // snap to current time immediately
+    start();
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        setNow(Date.now()); // catch up after being backgrounded
+        start();
+      } else {
+        stop();
+      }
+    });
+
+    return () => {
+      stop();
+      sub.remove();
+    };
+  }, [active, intervalMs]);
+
   return now;
 }
 
@@ -93,47 +116,41 @@ function CountdownRing({ progress }) {
   );
 }
 
-function Dropdown({ value, onSelect }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <View style={styles.dropdownWrap}>
-      <Pressable style={styles.dropdownBtn} onPress={() => setOpen((o) => !o)}>
-        <Text style={styles.dropdownText}>{value ? value.label : 'Set start time…'}</Text>
-        <Text style={styles.dropdownCaret}>{open ? '▲' : '▼'}</Text>
-      </Pressable>
-      {open && (
-        <View style={styles.dropdownList}>
-          {PRESETS.map((opt) => (
-            <Pressable
-              key={opt.label}
-              style={({ pressed }) => [
-                styles.dropdownItem,
-                pressed && styles.dropdownItemPressed,
-              ]}
-              onPress={() => {
-                onSelect(opt);
-                setOpen(false);
-              }}
-            >
-              <Text style={styles.dropdownItemText}>{opt.label}</Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
-    </View>
-  );
-}
-
 export default function App() {
-  const now = useNow();
-
-  const [topStart, setTopStart] = useState(null);
-  const [bottomStart, setBottomStart] = useState(null);
-  const [preset, setPreset] = useState(null);
+  const [tapStart, setTapStart] = useState(null);
+  const [holdStart, setHoldStart] = useState(null);
   const [hold, setHold] = useState(0); // 0..1 hold progress
+  const [hydrated, setHydrated] = useState(false);
 
-  const topMs = topStart == null ? 0 : Math.max(0, now - topStart);
-  const bottomMs = bottomStart == null ? 0 : Math.max(0, now - bottomStart);
+  // Restore persisted start timestamps once, on launch.
+  useEffect(() => {
+    AsyncStorage.getItem(STORAGE_KEY).then((raw) => {
+      if (raw) {
+        try {
+          const saved = JSON.parse(raw);
+          if (typeof saved.tapStart === 'number') setTapStart(saved.tapStart);
+          if (typeof saved.holdStart === 'number') setHoldStart(saved.holdStart);
+        } catch {}
+      }
+      setHydrated(true);
+    });
+  }, []);
+
+  // Persist start timestamps, debounced 1s. Only the start values change
+  // (on tap / long-press), never the live tick — so this writes rarely.
+  useEffect(() => {
+    if (!hydrated) return;
+    const id = setTimeout(() => {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ tapStart, holdStart }));
+    }, 1000);
+    return () => clearTimeout(id);
+  }, [hydrated, tapStart, holdStart]);
+
+  // Only tick the clock when at least one timer is running.
+  const now = useNow(tapStart != null || holdStart != null);
+
+  const tapMs = tapStart == null ? 0 : Math.max(0, now - tapStart);
+  const holdMs = holdStart == null ? 0 : Math.max(0, now - holdStart);
 
   const holdRef = useRef(null);
 
@@ -157,30 +174,19 @@ export default function App() {
 
   return (
     <View style={styles.container}>
-      <Dropdown
-        value={preset}
-        onSelect={(opt) => {
-          setPreset(opt);
-          setTopStart(Date.now() - opt.ms); // pretend it started `opt.ms` ago
-        }}
-      />
-
-      {/* Top timer — set by tap (now) or by the dropdown preset */}
+      {/* Tap timer — set by a normal press */}
       <View style={styles.timerBlock}>
         <Text style={styles.timerLabel}>TAP TIMER</Text>
-        <Text style={[styles.timer, topStart != null && styles.timerActive]}>
-          {topStart == null ? '—' : relativeFromMs(topMs)}
+        <Text style={[styles.timer, tapStart != null && styles.tapActive]}>
+          {tapStart == null ? '—' : relativeFromMs(tapMs)}
         </Text>
       </View>
 
       <View style={styles.buttonArea}>
         <Pressable
           hitSlop={8}
-          onPress={() => {
-            setPreset(null);
-            setTopStart(Date.now()); // reset & restart from now
-          }}
-          onLongPress={() => setBottomStart(Date.now())}
+          onPress={() => setTapStart(Date.now())} // reset & restart from now
+          onLongPress={() => setHoldStart(Date.now())}
           onPressIn={startHold}
           onPressOut={endHold}
           delayLongPress={HOLD_MS}
@@ -206,7 +212,7 @@ export default function App() {
         {hold > 0 && <CountdownRing progress={hold} />}
       </View>
 
-      {/* Bottom timer — set by a 3s long press */}
+      {/* Hold timer — set by a 3s long press */}
       <View style={styles.timerBlock}>
         <Text style={styles.timerLabel}>
           {holding ? `HOLD ${secondsLeft}` : 'HOLD TIMER'}
@@ -214,11 +220,10 @@ export default function App() {
         <Text
           style={[
             styles.timer,
-            styles.timerBottom,
-            bottomStart != null && styles.timerActiveBottom,
+            holdStart != null && styles.holdActive,
           ]}
         >
-          {bottomStart == null ? '—' : relativeFromMs(bottomMs)}
+          {holdStart == null ? '—' : relativeFromMs(holdMs)}
         </Text>
       </View>
 
@@ -242,38 +247,6 @@ const styles = StyleSheet.create({
     gap: 24,
   },
 
-  // Dropdown
-  dropdownWrap: {
-    position: 'absolute',
-    top: 70,
-    width: 240,
-    zIndex: 100,
-  },
-  dropdownBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#23262d',
-    borderWidth: 1,
-    borderColor: '#3a3e47',
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-  },
-  dropdownText: { color: '#e7e9ee', fontSize: 16, fontWeight: '600' },
-  dropdownCaret: { color: '#7d8088', fontSize: 12 },
-  dropdownList: {
-    marginTop: 6,
-    backgroundColor: '#23262d',
-    borderWidth: 1,
-    borderColor: '#3a3e47',
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  dropdownItem: { paddingVertical: 12, paddingHorizontal: 16 },
-  dropdownItemPressed: { backgroundColor: '#2f333c' },
-  dropdownItemText: { color: '#cdd0d6', fontSize: 15 },
-
   timerBlock: { alignItems: 'center', gap: 4 },
   timerLabel: {
     color: '#7d8088',
@@ -282,14 +255,14 @@ const styles = StyleSheet.create({
     letterSpacing: 4,
   },
   timer: {
-    fontSize: 40,
-    fontWeight: '800',
+    fontSize: 24,
+    fontWeight: '700',
     color: '#54585f',
     letterSpacing: 0.5,
+    textAlign: 'center',
   },
-  timerActive: { color: '#39d98a' },
-  timerBottom: { color: '#54585f' },
-  timerActiveBottom: { color: '#ffb43d' },
+  tapActive: { color: '#39d98a' },
+  holdActive: { color: '#ffb43d' },
 
   buttonArea: {
     width: RING,
